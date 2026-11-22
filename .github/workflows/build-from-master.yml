@@ -161,7 +161,7 @@ jobs:
             cc: "clang -arch arm64"
     # Both arches build on the arm64 runner; amd64 cross-compiles via clang -arch.
     # (macos-13 Intel runners queue unreliably, so we avoid depending on them.)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout RainbowPlug/tls-client-go (${{ env.BOGDAN_REF }})
         uses: actions/checkout@v4

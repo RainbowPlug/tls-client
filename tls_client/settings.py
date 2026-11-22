@@ -42,6 +42,13 @@ ClientIdentifiers: TypeAlias = Literal[
     # _tls_identifier_for() resolves CHROME_VERSION=156 to chrome_156 exactly
     # (its gate test asserts chrome_{major}), not a clamp down to chrome_155.
     "chrome_156",
+    # Chrome 157/158: Chrome_152 with the trust_anchors (0xca34) IDs SORTED, as
+    # real Chrome 157 sends them (measured 2026-11-23 through powhttp, payload
+    # byte-equal). 158 aliases 157 in the Go fork. 155/156 above omit 0xca34.
+    "chrome_157",
+    "chrome_157_PSK",
+    "chrome_158",
+    "chrome_158_PSK",
     # Other Chrome profiles present in the master binary
     "chrome_130_PSK",
     "chrome_131",

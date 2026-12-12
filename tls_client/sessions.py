@@ -6,10 +6,33 @@ import time
 import urllib.parse
 import uuid
 from datetime import timedelta
-from json import dumps, loads
+from json import dumps as _stdlib_dumps, loads as _stdlib_loads
 from sys import platform
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urljoin
+
+try:
+    import orjson as _orjson
+
+    def _json_dumps_bytes(obj: Any) -> bytes:
+        return _orjson.dumps(obj)
+
+    def _json_dumps_str(obj: Any) -> str:
+        return _orjson.dumps(obj).decode("utf-8")
+
+    def _json_loads(raw: Union[bytes, str]) -> Any:
+        return _orjson.loads(raw)
+except ImportError:
+    _orjson = None
+
+    def _json_dumps_bytes(obj: Any) -> bytes:
+        return _stdlib_dumps(obj).encode("utf-8")
+
+    def _json_dumps_str(obj: Any) -> str:
+        return _stdlib_dumps(obj)
+
+    def _json_loads(raw: Union[bytes, str]) -> Any:
+        return _stdlib_loads(raw)
 
 from .__version__ import __version__
 from .cffi import addCookiesToSession, destroySession, freeMemory, getCookiesFromSession, request
@@ -94,11 +117,14 @@ class Session:
                  disable_ipv6: bool = False,
                  disable_ipv4: bool = False,
                  transport_options: Optional[Dict[str, Any]] = None,
+                 is_byte_response: bool = True,
                  ) -> None:
 
         self.MAX_REDIRECTS: int = 30
 
         self._session_id = str(uuid.uuid4())
+        self._closed = False
+        self.is_byte_response = is_byte_response
         # --- Standard Settings ----------------------------------------------------------------------------------------
 
         # Case-insensitive dictionary of headers, send on each request
@@ -377,27 +403,28 @@ class Session:
         self.close()
 
     def close(self) -> str:
+        if getattr(self, "_closed", False):
+            return '{"success": true}'
+        self._closed = True
         destroy_session_payload = {
             "sessionId": self._session_id
         }
 
-        destroy_session_response = destroySession(dumps(destroy_session_payload).encode('utf-8'))
+        destroy_session_response = destroySession(_json_dumps_bytes(destroy_session_payload))
         destroy_session_response_bytes = ctypes.string_at(destroy_session_response)
-        destroy_session_response_string = destroy_session_response_bytes.decode('utf-8')
-        destroy_session_response_object = loads(destroy_session_response_string)
+        destroy_session_response_object = _json_loads(destroy_session_response_bytes)
         freeMemory(destroy_session_response_object['id'].encode('utf-8'))
         # todo add exception if success is False
-        return destroy_session_response_string
+        return destroy_session_response_bytes.decode('utf-8')
 
     def get_cookies_from_session(self, url: str) -> List[Dict[str, str]]:
         cookie_payload = {
             "sessionId": self._session_id,
             "url": url,
         }
-        cookie_response = getCookiesFromSession(dumps(cookie_payload).encode('utf-8'))
+        cookie_response = getCookiesFromSession(_json_dumps_bytes(cookie_payload))
         cookie_response_bytes = ctypes.string_at(cookie_response)
-        cookie_response_string = cookie_response_bytes.decode('utf-8')
-        cookie_response_object = loads(cookie_response_string)
+        cookie_response_object = _json_loads(cookie_response_bytes)
 
         freeMemory(cookie_response_object['id'].encode('utf-8'))
         if cookie_response_object.get("status") == 0:
@@ -413,10 +440,9 @@ class Session:
             "url": url,
         }
         # todo add exception, no session
-        add_cookies_to_session_response = addCookiesToSession(dumps(cookies_payload).encode('utf-8'))
+        add_cookies_to_session_response = addCookiesToSession(_json_dumps_bytes(cookies_payload))
         add_cookies_bytes = ctypes.string_at(add_cookies_to_session_response)
-        add_cookies_string = add_cookies_bytes.decode('utf-8')
-        add_cookies_object = loads(add_cookies_string)
+        add_cookies_object = _json_loads(add_cookies_bytes)
 
         freeMemory(add_cookies_object['id'].encode('utf-8'))
         if add_cookies_object.get("status") == 0:
@@ -434,7 +460,7 @@ class Session:
                               ) -> Tuple[Optional[str], Optional[str]]:
         if data is None and json is not None:
             if type(json) in [dict, list]:
-                json = dumps(json)
+                json = _json_dumps_str(json)
             return json, "application/json"
         elif data is not None and type(data) not in [str, bytes]:
             return urllib.parse.urlencode(data, doseq=True), "application/x-www-form-urlencoded"
@@ -490,13 +516,10 @@ class Session:
                                ) -> dict:
 
         # https://bogdanfinn.gitbook.io/open-source-oasis/shared-library/payload
+        use_ms = isinstance(timeout, float) and not timeout.is_integer()
         request_payload = {
             "additionalDecode": self.additional_decode,
             "catchPanics": self.catch_panics,
-            # "certificatePinningHosts": None,
-            # "customTlsClient": None,
-            # "transportOptions": None,
-            # "defaultHeaders": None,
             "disableIPV6": self.disable_ipv6,
             "disableIPV4": self.disable_ipv4,
             "followRedirects": False,
@@ -506,7 +529,7 @@ class Session:
             "headers": dict(headers),
             "insecureSkipVerify": not verify,
             "isByteRequest": is_byte_request,
-            "isByteResponse": True,
+            "isByteResponse": self.is_byte_response,
             "isRotatingProxy": False,
             "localAddress": None,
             "proxyUrl": proxy,
@@ -518,14 +541,11 @@ class Session:
             "sessionId": self._session_id,
             "streamOutputBlockSize": chunk_size,
             "streamOutputEOFSymbol": None,
-            # "streamOutputPath": None,
-            # "timeoutMilliseconds": 0,
-            "timeoutSeconds": timeout,
-            # "tlsClientIdentifier": "",
+            "timeoutMilliseconds": max(1, int(round(timeout * 1000))) if use_ms else 0,
+            "timeoutSeconds": 0 if use_ms else int(timeout),
             "withDebug": self.debug,
             "withDefaultCookieJar": False,
             "withoutCookieJar": False,
-            # "withRandomTLSExtensionOrder": False,
         }
 
         if stream and method != "HEAD":
@@ -619,10 +639,9 @@ class Session:
             )
 
             # Execute the request using the TLS client
-            response = request(dumps(request_payload).encode('utf-8'))
+            response = request(_json_dumps_bytes(request_payload))
             response_bytes = ctypes.string_at(response)
-            response_string = response_bytes.decode('utf-8')
-            response_object = loads(response_string)
+            response_object = _json_loads(response_bytes)
             freeMemory(response_object['id'].encode('utf-8'))
 
             # todo update for each Response
@@ -630,7 +649,11 @@ class Session:
 
             # Handle response, split up into new method?
             if response_object["status"] == 0:
-                raise TLSClientExeption(response_object["body"])
+                exc = TLSClientExeption(response_object["body"])
+                err_stage = response_object.get("errorStage")
+                if err_stage:
+                    exc.error_stage = err_stage
+                raise exc
 
             response_cookie_jar = extract_cookies_to_jar(
                 request_url=url,

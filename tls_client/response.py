@@ -4,6 +4,11 @@ import os
 import time
 from typing import Union
 
+try:
+    import orjson as _orjson
+except ImportError:
+    _orjson = None
+
 from requests import HTTPError
 
 try:
@@ -17,6 +22,67 @@ from .structures import CaseInsensitiveDict
 
 class Response:
     """object, which contains the response to an HTTP request."""
+
+    _http_status_code = {
+        100: 'Continue',
+        101: 'Switching Protocols',
+        102: 'Switching Protocols',
+        103: 'Switching Protocols',
+        200: 'OK',
+        201: 'Created',
+        202: 'Accepted',
+        203: 'Non-Authoritative Information',
+        204: 'No Content',
+        205: 'Reset Content',
+        206: 'Partial Content',
+        207: 'Partial Content',
+        208: 'Partial Content',
+        226: 'Partial Content',
+        300: 'Multiple Choices',
+        301: 'Moved Permanently',
+        302: 'Found',
+        303: 'See Other',
+        304: 'Not Modified',
+        307: 'Temporary Redirect',
+        308: 'Permanent Redirect',
+        400: 'Bad Request',
+        401: 'Unauthorized',
+        402: 'Payment Required',
+        403: 'Forbidden',
+        404: 'Not Found',
+        405: 'Method Not Allowed',
+        406: 'Not Acceptable',
+        407: 'Proxy Authentication Required',
+        408: 'Request Timeout',
+        409: 'Conflict',
+        410: 'Gone',
+        411: 'Length Required',
+        412: 'Precondition Failed',
+        413: 'Payload Too Large',
+        414: 'URI Too Long',
+        415: 'Unsupported Media Type',
+        416: 'Range Not Satisfiable',
+        417: 'Expectation Failed',
+        418: 'I\'m a teapot',
+        421: 'Misdirected Request',
+        422: 'Unprocessable Entity',
+        426: 'Upgrade Required',
+        428: 'Precondition Required',
+        429: 'Too Many Requests',
+        431: 'Request Header Fields Too Large',
+        451: 'Unavailable For Legal Reasons',
+        500: 'Internal Server Error',
+        501: 'Not Implemented',
+        502: 'Bad Gateway',
+        503: 'Service Unavailable',
+        504: 'Gateway Timeout',
+        505: 'HTTP Version Not Supported',
+        506: 'Variant Also Negotiates',
+        507: 'Insufficient Storage',
+        508: 'Loop Detected',
+        510: 'Not Extended',
+        511: 'Network Authentication Required'
+    }
 
     def __init__(self):
 
@@ -45,66 +111,6 @@ class Response:
         self._filepath = None
 
         self.reason = None
-        self._http_status_code = {
-            100: 'Continue',
-            101: 'Switching Protocols',
-            102: 'Switching Protocols',
-            103: 'Switching Protocols',
-            200: 'OK',
-            201: 'Created',
-            202: 'Accepted',
-            203: 'Non-Authoritative Information',
-            204: 'No Content',
-            205: 'Reset Content',
-            206: 'Partial Content',
-            207: 'Partial Content',
-            208: 'Partial Content',
-            226: 'Partial Content',
-            300: 'Multiple Choices',
-            301: 'Moved Permanently',
-            302: 'Found',
-            303: 'See Other',
-            304: 'Not Modified',
-            307: 'Temporary Redirect',
-            308: 'Permanent Redirect',
-            400: 'Bad Request',
-            401: 'Unauthorized',
-            402: 'Payment Required',
-            403: 'Forbidden',
-            404: 'Not Found',
-            405: 'Method Not Allowed',
-            406: 'Not Acceptable',
-            407: 'Proxy Authentication Required',
-            408: 'Request Timeout',
-            409: 'Conflict',
-            410: 'Gone',
-            411: 'Length Required',
-            412: 'Precondition Failed',
-            413: 'Payload Too Large',
-            414: 'URI Too Long',
-            415: 'Unsupported Media Type',
-            416: 'Range Not Satisfiable',
-            417: 'Expectation Failed',
-            418: 'I\'m a teapot',
-            421: 'Misdirected Request',
-            422: 'Unprocessable Entity',
-            426: 'Upgrade Required',
-            428: 'Precondition Required',
-            429: 'Too Many Requests',
-            431: 'Request Header Fields Too Large',
-            451: 'Unavailable For Legal Reasons',
-            500: 'Internal Server Error',
-            501: 'Not Implemented',
-            502: 'Bad Gateway',
-            503: 'Service Unavailable',
-            504: 'Gateway Timeout',
-            505: 'HTTP Version Not Supported',
-            506: 'Variant Also Negotiates',
-            507: 'Insufficient Storage',
-            508: 'Loop Detected',
-            510: 'Not Extended',
-            511: 'Network Authentication Required'
-        }
 
         # todo history, links, next, request
 
@@ -165,6 +171,11 @@ class Response:
 
     def json(self, **kwargs):
         """parse response body to json (dict/list)"""
+        if not kwargs and _orjson is not None and isinstance(self.content, (bytes, bytearray)):
+            try:
+                return _orjson.loads(self.content)
+            except Exception:
+                pass
         return json.loads(self.text, **kwargs)
 
     @property
@@ -270,6 +281,8 @@ class Response:
 
 
 def _parse_content_type_header(header):
+    if isinstance(header, (list, tuple)):
+        header = next((h for h in header if isinstance(h, str) and h), "")
     tokens = header.split(";")
     content_type, params = tokens[0].strip(), tokens[1:]
     params_dict = {}
@@ -324,10 +337,17 @@ def build_response(res: Union[dict, list], res_cookies: RequestsCookieJar, filep
                 response_headers[header_key] = header_value
 
     response.encoding = get_encoding_from_headers(response_headers)
-    response.headers = response_headers
+    response._headers = response_headers
     # Add cookies
     response.cookies = res_cookies
-    # Add response content (bytes)
-    response._content = base64.b64decode(res["body"].split(",", 1)[1])
+    # Add response content (bytes) - handles both isByteResponse=True (data:...;base64,...)
+    # and isByteResponse=False (plain UTF-8 string).
+    body = res["body"]
+    if isinstance(body, str) and body.startswith("data:") and ";base64," in body[:80]:
+        response._content = base64.b64decode(body.split(",", 1)[1])
+    elif isinstance(body, bytes):
+        response._content = body
+    else:
+        response._content = (body or "").encode("utf-8")
     response._filepath = filepath
     return response

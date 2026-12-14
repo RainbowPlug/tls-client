@@ -49,6 +49,8 @@ ClientIdentifiers: TypeAlias = Literal[
     "chrome_157_PSK",
     "chrome_158",
     "chrome_158_PSK",
+    "chrome_159",
+    "chrome_159_PSK",
     # Other Chrome profiles present in the master binary
     "chrome_130_PSK",
     "chrome_131",
